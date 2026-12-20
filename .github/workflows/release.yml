@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (must match v<Cargo.toml version>, e.g. v0.1.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark release as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      bundle_version: ${{ steps.meta.outputs.bundle_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate tag against Cargo.toml version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${REF_NAME}"
+          fi
+
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: ${TAG} (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
+
+          CARGO_VERSION="$(awk '
+            /^\[workspace\.package\]$/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && $1 == "version" {
+              gsub(/["'\''[:space:]]/, "", $3)
+              print $3
+              exit
+            }
+          ' Cargo.toml)"
+          if [[ -z "${CARGO_VERSION}" ]]; then
+            echo "Failed to read workspace.package.version from Cargo.toml" >&2
+            exit 1
+          fi
+
+          if [[ "v${CARGO_VERSION}" != "${TAG}" ]]; then
+            echo "Release tag (${TAG}) does not match Cargo.toml version (v${CARGO_VERSION})" >&2
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [[ "${INPUT_PRERELEASE}" == "true" || "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=${CARGO_VERSION%%-*}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.id }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - id: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - id: macos-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - id: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build-env
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Run workspace tests
+        run: cargo test --workspace --target ${{ matrix.target }} --locked
+
+      - name: Build release binary
+        run: cargo build --release -p i-love-studying --target ${{ matrix.target }} --locked
+
+      - name: Package artifact
+        id: pkg
+        uses: ./.github/actions/package-artifact
+        with:
+          platform_id: ${{ matrix.id }}
+          target: ${{ matrix.target }}
+          version: ${{ needs.prepare.outputs.tag }}
+          bundle_version: ${{ needs.prepare.outputs.bundle_version }}
+
+      - name: Upload release asset artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.id }}
+          path: ${{ steps.pkg.outputs.artifact_path }}
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          LC_ALL=C sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            EXTRA_ARGS=()
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              EXTRA_ARGS+=(--target "${TARGET_SHA}")
+            fi
+            gh release create "${TAG}" release-assets/* \
+              --title "${TAG}" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi

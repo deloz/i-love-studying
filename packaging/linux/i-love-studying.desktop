@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=我爱学习
+Comment=51vj 企业学院自动学习桌面客户端
+Exec=i-love-studying
+Icon=i-love-studying
+StartupWMClass=i-love-studying
+Terminal=false
+Categories=Education;Utility;

@@ -1,0 +1,35 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+
+# Packaging and release artifacts
+/dist/
+/release-assets/
+/webview2-runtime/
+*.AppImage
+
+# Logs, temporary files, and local runtime state
+*.log
+.tmp/
+.env
+.env.*
+!.env.example
+/config.json
+session_cookies.dat
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini

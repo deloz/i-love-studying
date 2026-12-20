@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: fmt / test-layout / clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build-env
+        with:
+          target: x86_64-unknown-linux-gnu
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check test layout
+        run: cargo xtask check-test-layout
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - id: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - id: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build-env
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Compute build metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(awk '
+            /^\[workspace\.package\]$/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && $1 == "version" {
+              gsub(/["'\''[:space:]]/, "", $3)
+              print $3
+              exit
+            }
+          ' Cargo.toml)"
+          if [[ -z "${CARGO_VERSION}" ]]; then
+            echo "Failed to read workspace.package.version from Cargo.toml" >&2
+            exit 1
+          fi
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "version=ci-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=${CARGO_VERSION%%-*}" >> "$GITHUB_OUTPUT"
+
+      - name: Run workspace tests
+        run: cargo test --workspace --target ${{ matrix.target }} --locked
+
+      - name: Build release binary
+        run: cargo build --release -p i-love-studying --target ${{ matrix.target }} --locked
+
+      - name: Package artifact
+        id: pkg
+        uses: ./.github/actions/package-artifact
+        with:
+          platform_id: ${{ matrix.id }}
+          target: ${{ matrix.target }}
+          version: ${{ steps.meta.outputs.version }}
+          bundle_version: ${{ steps.meta.outputs.bundle_version }}
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: i-love-studying-${{ matrix.id }}
+          path: ${{ steps.pkg.outputs.artifact_path }}
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,24 @@
+[package]
+name = "ils-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure native GPUI 0.3.0 desktop interface for i-love-studying."
+
+[dependencies]
+async-channel.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+gpui.workspace = true
+ils-domain.workspace = true
+ils-engine.workspace = true
+ils-platform.workspace = true
+ils-storage.workspace = true
+ils-webview.workspace = true
+rust_decimal.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "ils-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lock-free local HTTP control bridge with graceful shutdown for i-love-studying."
+
+[dependencies]
+crossbeam-channel.workspace = true
+ils-domain.workspace = true
+ils-engine.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiny_http.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

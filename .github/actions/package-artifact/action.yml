@@ -1,0 +1,200 @@
+name: Package release artifact
+description: Package the built release binary for Windows (.zip), macOS (.app .zip), or Linux (.AppImage).
+
+inputs:
+  platform_id:
+    description: Short platform identifier (e.g. windows-x64, macos-arm64, macos-x64, linux-x64)
+    required: true
+  target:
+    description: Rust target triple that was built
+    required: true
+  version:
+    description: Version label used in the archive file name (e.g. v0.1.0 or ci-abcdef0)
+    required: true
+  bundle_version:
+    description: Numeric SemVer version for macOS Info.plist (e.g. 0.1.0)
+    required: true
+
+outputs:
+  artifact_path:
+    description: Relative path to the packaged archive
+    value: ${{ steps.pack-win.outputs.artifact_path || steps.pack-mac.outputs.artifact_path || steps.pack-linux.outputs.artifact_path }}
+  artifact_name:
+    description: File name of the packaged archive
+    value: ${{ steps.pack-win.outputs.artifact_name || steps.pack-mac.outputs.artifact_name || steps.pack-linux.outputs.artifact_name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Package Windows archive
+      id: pack-win
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        PLATFORM_ID: ${{ inputs.platform_id }}
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = "target/$env:TARGET/release/i-love-studying.exe"
+
+        $dumpbin = $null
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) {
+          $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($installPath) {
+            $dumpbin = Get-ChildItem -Path "$installPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue |
+              Sort-Object -Property FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+        }
+        if (-not $dumpbin) {
+          $dumpbin = Get-ChildItem -Path 'C:\Program Files*\Microsoft Visual Studio' -Filter 'dumpbin.exe' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64\\dumpbin\.exe$' } |
+            Sort-Object -Property FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $dumpbin) {
+          Write-Error 'Could not locate dumpbin.exe to verify Windows binary dependencies.'
+          exit 1
+        }
+
+        $dumpOut = & $dumpbin /DEPENDENTS $exe
+        if ($LASTEXITCODE -ne 0) {
+          Write-Error "dumpbin /DEPENDENTS failed with exit code $LASTEXITCODE."
+          exit 1
+        }
+        $inDeps = $false
+        $deps = @()
+        foreach ($line in $dumpOut) {
+          if ($line -match 'Image has the following dependencies:') {
+            $inDeps = $true
+            continue
+          }
+          if ($inDeps -and $line -match '^\s*Summary\s*$') {
+            break
+          }
+          if ($inDeps) {
+            $trimmed = $line.Trim()
+            if ($trimmed -match '\.dll$') {
+              $deps += $trimmed
+            }
+          }
+        }
+        if ($deps.Count -eq 0) {
+          Write-Error 'Parsed zero DLL dependencies from dumpbin output.'
+          exit 1
+        }
+
+        $forbiddenPattern = '^(vcruntime|msvcp|msvcr|concrt|vccorlib|ucrtbase|api-ms-win-crt-|webview2loader)'
+        $apiSetPattern = '^(api|ext)-ms-win-'
+        $system32 = Join-Path $env:SystemRoot 'System32'
+        $badDeps = @()
+        foreach ($dll in $deps) {
+          if ($dll -imatch $forbiddenPattern) {
+            $badDeps += "$dll (forbidden non-static CRT or loader dependency)"
+          } elseif ($dll -inotmatch $apiSetPattern -and -not (Test-Path (Join-Path $system32 $dll))) {
+            $badDeps += "$dll (not an OS API set and not present in System32)"
+          }
+        }
+        Write-Host "Verified Windows DLL dependencies ($($deps.Count)):"
+        $deps | ForEach-Object { Write-Host "  $_" }
+        if ($badDeps.Count -gt 0) {
+          Write-Error ("Disallowed Windows DLL dependencies detected:`n  " + ($badDeps -join "`n  "))
+          exit 1
+        }
+
+        $name = "i-love-studying-$env:VERSION-$env:PLATFORM_ID.zip"
+        $stage = 'dist/stage'
+        if (Test-Path 'dist') { Remove-Item -Recurse -Force 'dist' }
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        Copy-Item $exe -Destination "$stage/i-love-studying.exe"
+        Copy-Item 'README.md' -Destination "$stage/README.md"
+        Copy-Item 'LICENSE' -Destination "$stage/LICENSE"
+        Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name" -Force
+        "artifact_path=dist/$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "artifact_name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Package macOS app bundle archive
+      id: pack-mac
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        PLATFORM_ID: ${{ inputs.platform_id }}
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+        BUNDLE_VERSION: ${{ inputs.bundle_version }}
+      run: |
+        set -euo pipefail
+        NAME="i-love-studying-${VERSION}-${PLATFORM_ID}.zip"
+        STAGE="dist/stage"
+        APP_DIR="${STAGE}/i-love-studying.app"
+        ICONSET="dist/AppIcon.iconset"
+        rm -rf dist
+        mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" "${ICONSET}"
+
+        cp "target/${TARGET}/release/i-love-studying" "${APP_DIR}/Contents/MacOS/i-love-studying"
+        chmod +x "${APP_DIR}/Contents/MacOS/i-love-studying"
+
+        echo "Linked libraries (otool -L):"
+        OTOOL_OUT="$(otool -L "${APP_DIR}/Contents/MacOS/i-love-studying")"
+        echo "${OTOOL_OUT}"
+        vtool -show-build "${APP_DIR}/Contents/MacOS/i-love-studying" || true
+        BAD_LIBS="$(echo "${OTOOL_OUT}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+        if [[ -n "${BAD_LIBS}" ]]; then
+          echo "Disallowed non-system macOS dylib dependencies detected:" >&2
+          echo "${BAD_LIBS}" >&2
+          exit 1
+        fi
+
+        sed "s/__VERSION__/${BUNDLE_VERSION}/g" packaging/macos/Info.plist > "${APP_DIR}/Contents/Info.plist"
+
+        sips -z 16 16 assets/icons/icon-128.png --out "${ICONSET}/icon_16x16.png" >/dev/null
+        sips -z 32 32 assets/icons/icon-128.png --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
+        sips -z 32 32 assets/icons/icon-128.png --out "${ICONSET}/icon_32x32.png" >/dev/null
+        sips -z 64 64 assets/icons/icon-128.png --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
+        sips -z 128 128 assets/icons/icon-128.png --out "${ICONSET}/icon_128x128.png" >/dev/null
+        sips -z 256 256 assets/icons/icon-128.png --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
+        iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
+
+        codesign --force --deep --sign - "${APP_DIR}"
+        cp README.md "${STAGE}/README.md"
+        cp LICENSE "${STAGE}/LICENSE"
+        ditto -c -k --sequesterRsrc "${STAGE}" "dist/${NAME}"
+
+        echo "artifact_path=dist/${NAME}" >> "$GITHUB_OUTPUT"
+        echo "artifact_name=${NAME}" >> "$GITHUB_OUTPUT"
+
+    - name: Package Linux AppImage
+      id: pack-linux
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PLATFORM_ID: ${{ inputs.platform_id }}
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          file \
+          patchelf \
+          desktop-file-utils \
+          librsvg2-2 \
+          glib-networking \
+          gstreamer1.0-plugins-base \
+          gstreamer1.0-plugins-good \
+          gstreamer1.0-plugins-bad \
+          gstreamer1.0-plugins-ugly \
+          gstreamer1.0-libav \
+          gstreamer1.0-alsa \
+          gstreamer1.0-pulseaudio
+
+        NAME="i-love-studying-${VERSION}-${PLATFORM_ID}.AppImage"
+        rm -rf dist
+        mkdir -p dist
+        bash packaging/linux/build-appimage.sh \
+          "target/${TARGET}/release/i-love-studying" \
+          "dist/${NAME}"
+        echo "artifact_path=dist/${NAME}" >> "$GITHUB_OUTPUT"
+        echo "artifact_name=${NAME}" >> "$GITHUB_OUTPUT"

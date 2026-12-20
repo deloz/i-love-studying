@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ils-domain",
+    "crates/ils-storage",
+    "crates/ils-engine",
+    "crates/ils-bridge",
+    "crates/ils-platform",
+    "crates/ils-webview",
+    "crates/ils-ui",
+    "crates/ils-app",
+    "xtask",
+]
+default-members = ["crates/ils-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-only"
+repository = "https://github.com/deloz/i-love-studying"
+
+[workspace.dependencies]
+# Internal crates
+ils-domain = { path = "crates/ils-domain" }
+ils-storage = { path = "crates/ils-storage" }
+ils-engine = { path = "crates/ils-engine" }
+ils-bridge = { path = "crates/ils-bridge" }
+ils-platform = { path = "crates/ils-platform" }
+ils-webview = { path = "crates/ils-webview" }
+ils-ui = { path = "crates/ils-ui" }
+
+# Core & zero-copy / concurrency
+arc-swap = "1.9.5"
+async-channel = "2.5.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+crossbeam-channel = "0.5.17"
+dirs = "7.0.0"
+embed-resource = "3.0.12"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+png = "0.18.1"
+rust_decimal = { version = "1.43.0", features = ["serde-float"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tiny_http = "0.12.0"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+url = "2.5.9"
+
+# UI & WebView & Platform
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+raw-window-handle = "0.6.2"
+tray-icon = { version = "0.28.0", default-features = false }
+wry = "0.58.2"
+
+# OS-specific
+webview2-com = "0.39.1"
+windows = "0.62.2"
+windows-sys = "0.101.0"
+gtk = "0.19.0"
+webkit2gtk = { version = "3", features = ["v2_38"] }
+libc = "0.2.191"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_macro_rules = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+panic_in_result_fn = "deny"
+redundant_clone = "deny"
+disallowed_methods = "deny"
+undocumented_unsafe_blocks = "deny"
+mem_forget = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"
