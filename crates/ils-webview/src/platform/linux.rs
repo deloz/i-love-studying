@@ -1,4 +1,4 @@
-//! Linux WebKitGTK host supporting X11/XWayland embedding and pure Wayland
+//! Linux `WebKitGTK` host supporting X11/XWayland embedding and pure Wayland
 //! companion-window mode, with SQLite cookie persistence and ITP disabled.
 
 use std::path::Path;
@@ -18,7 +18,7 @@ use crate::bounds::WebViewBounds;
 use crate::error::WebViewError;
 use crate::platform::glib_pump::GlibPump;
 
-/// Platform-specific state retained for a Linux WebKitGTK instance.
+/// Platform-specific state retained for a Linux `WebKitGTK` instance.
 pub(crate) struct PlatformState {
     pub(crate) companion_window: Option<gtk::Window>,
     pub(crate) _pump: GlibPump,
@@ -33,7 +33,7 @@ impl std::fmt::Debug for PlatformState {
     }
 }
 
-/// Create a persistent `WebContext` anchored to the application's WebKitGTK data directory.
+/// Create a persistent `WebContext` anchored to the application's `WebKitGTK` data directory.
 pub(crate) fn create_context(data_dir: Option<&Path>) -> WebContext {
     WebContext::new(data_dir.map(Path::to_path_buf))
 }
@@ -48,9 +48,9 @@ impl XlibWindowAdapter {
             .window_handle()
             .map_err(|err| WebViewError::WindowHandle(err.to_string()))?;
         let raw = match handle.as_raw() {
-            RawWindowHandle::Xcb(xcb) => {
-                RawWindowHandle::Xlib(XlibWindowHandle::new(xcb.window.get() as std::ffi::c_ulong))
-            }
+            RawWindowHandle::Xcb(xcb) => RawWindowHandle::Xlib(XlibWindowHandle::new(
+                std::ffi::c_ulong::from(xcb.window.get()),
+            )),
             other => other,
         };
         Ok(Self { raw })
@@ -64,7 +64,7 @@ impl HasWindowHandle for XlibWindowAdapter {
     }
 }
 
-/// Build the WebKitGTK webview either embedded in the X11 parent or inside a
+/// Build the `WebKitGTK` webview either embedded in the X11 parent or inside a
 /// companion GTK window on pure Wayland compositors.
 pub(crate) fn build_linux(
     builder: WebViewBuilder<'_>,
@@ -118,7 +118,7 @@ pub(crate) fn build_linux(
     ))
 }
 
-/// Disable ITP and switch WebKitGTK cookie storage from text to SQLite.
+/// Disable ITP and switch `WebKitGTK` cookie storage from text to SQLite.
 fn configure_webkit_persistence(
     webview: &WebView,
     data_dir: Option<&Path>,

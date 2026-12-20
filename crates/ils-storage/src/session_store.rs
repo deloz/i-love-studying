@@ -103,6 +103,7 @@ fn hash_cookies(cookies: &[PersistedCookie]) -> u64 {
     hasher.finish()
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(clippy::unnecessary_wraps))]
 fn encode_payload(json_bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
     #[cfg(target_os = "windows")]
     {

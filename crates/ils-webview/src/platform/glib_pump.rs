@@ -1,6 +1,6 @@
-//! Event-driven GLib `MainContext` wake helper using `libc::poll` on Linux.
+//! Event-driven `GLib` `MainContext` wake helper using `libc::poll` on Linux.
 //!
-//! Avoids periodic busy-polling by blocking on the actual GLib poll FDs and
+//! Avoids periodic busy-polling by blocking on the actual `GLib` poll FDs and
 //! notifying the GPUI event loop only when GTK/WebKitGTK has pending events.
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use ils_engine::UiWakeup;
 
-/// Background FD watcher that wakes GPUI when the default GLib context is readable.
+/// Background FD watcher that wakes GPUI when the default `GLib` context is readable.
 #[derive(Debug)]
 pub(crate) struct GlibPump {
     stop: Arc<AtomicBool>,
@@ -17,7 +17,7 @@ pub(crate) struct GlibPump {
 }
 
 impl GlibPump {
-    /// Start watching the default GLib context without busy-looping.
+    /// Start watching the default `GLib` context without busy-looping.
     pub(crate) fn start(ui_tx: async_channel::Sender<UiWakeup>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);

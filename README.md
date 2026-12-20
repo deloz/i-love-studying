@@ -214,7 +214,7 @@ bash packaging/linux/build-appimage.sh \
 
 ## CI 与发布
 
-- **CI（`.github/workflows/ci.yml`）**：在 `push`（`main`）、`pull_request` 或手动触发时，并行在 `windows-latest`（`x64`）、`macos-latest`（`arm64`）、`ubuntu-24.04`（`x64`）上运行工作区测试与 Release 构建，执行零依赖校验（Windows `dumpbin /DEPENDENTS`、macOS `otool -L`、Linux AppImage 解包与 `ldd`），并上传 Artifact（保留 14 天）。
+- **CI（`.github/workflows/ci.yml`）**：在 `push`（`main`）、`pull_request` 或手动触发时，并行在 `ubuntu-24.04` 上运行 `fmt / test-layout / clippy` 门禁（`cargo fmt --all -- --check`、`cargo xtask check-test-layout`、`cargo clippy --workspace --all-targets --locked -- -D warnings`），以及在 `windows-latest`（`x64`）、`macos-latest`（`arm64`）、`ubuntu-24.04`（`x64`）上运行工作区测试与 Release 构建，执行零依赖校验（Windows `dumpbin /DEPENDENTS`、macOS `otool -L`、Linux AppImage 解包与 `ldd`），并上传 Artifact（保留 14 天）。
 - **Release（`.github/workflows/release.yml`）**：推送 `v*` Tag 或手动触发时，校验 Tag 与 `Cargo.toml` 版本一致后，并行构建 Windows（`x64` `.zip`）、macOS（`arm64` / `x64` `.app.zip`）、Linux（`x64` `.AppImage`）四个产物，生成 `SHA256SUMS.txt` 并发布到 GitHub Release。包含 `-` 后缀的 Tag（如 `v0.1.1-beta.1`）会自动标记为预发布（prerelease）。
 
 ```bash

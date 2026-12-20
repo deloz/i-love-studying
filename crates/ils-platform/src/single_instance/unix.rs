@@ -54,9 +54,7 @@ impl SingleInstance {
             return Ok(Some(Self { _lock_file: file }));
         }
         let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock
-            || matches!(err.raw_os_error(), Some(libc::EWOULDBLOCK | libc::EAGAIN))
-        {
+        if err.kind() == io::ErrorKind::WouldBlock {
             return Ok(None);
         }
         Err(err)
