@@ -745,6 +745,11 @@ impl RootView {
         self.clear_input_invalid_states(cx);
         let target = match err {
             ConfigError::MissingCorpId | ConfigError::InvalidCorpId => &self.corpid_input,
+            ConfigError::SwappedSchoolIds => {
+                self.appid_input
+                    .update(cx, |input, cx| input.set_invalid(true, cx));
+                &self.corpid_input
+            }
             ConfigError::MissingAppId
             | ConfigError::InvalidAppId
             | ConfigError::AppIdMatchesCourseAppId => &self.appid_input,

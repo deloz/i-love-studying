@@ -118,7 +118,7 @@ pub(crate) fn render_setup_modal(view: &RootView, cx: &mut Context<'_, RootView>
                                 .bg(rgb(COLOR_ROOT))
                                 .text_size(px(11.5))
                                 .text_color(rgb(COLOR_ACCENT_TEXT))
-                                .child("https://qy.51vj.cn/app/home/school?appid=...&corpid=..."),
+                                .child("https://qy.51vj.cn/app/home/school?appid=1003&corpid=wp..."),
                         )
                         .child(
                             div()

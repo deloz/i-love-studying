@@ -142,19 +142,19 @@ pub(crate) fn render_settings(view: &RootView, cx: &mut Context<'_, RootView>) -
                     .flex_col()
                     .gap_1p5()
                     .child(settings_value_row(
-                        "应用 ID（appid）",
-                        if config.appid.is_empty() {
-                            "未配置".to_string()
-                        } else {
-                            config.appid.clone()
-                        },
-                    ))
-                    .child(settings_value_row(
                         "企业 ID（corpid）",
                         if config.corpid.is_empty() {
                             "未配置".to_string()
                         } else {
                             mask_secret(&config.corpid)
+                        },
+                    ))
+                    .child(settings_value_row(
+                        "应用 ID（appid）",
+                        if config.appid.is_empty() {
+                            "未配置".to_string()
+                        } else {
+                            config.appid.clone()
                         },
                     ))
                     .child(settings_value_row(
