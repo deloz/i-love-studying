@@ -9,6 +9,9 @@
   var lastTitle = '';
   var lastTrustedPointer = null;
   var lastIdleClickAt = 0;
+  var lastKeepAliveAt = 0;
+  var KEEP_ALIVE_INTERVAL_MS = 60000;
+  var IDLE_CLICK_COOLDOWN_MS = 1200;
   var conflictReported = '';
   var endedReportedKey = '';
   var oneShotPlayedKey = '';
@@ -143,6 +146,35 @@
     return false;
   }
 
+  function findModalWrap(el) {
+    return el && el.closest ? el.closest('.vj-modal-wrap') : null;
+  }
+
+  function isModalLeaving(el) {
+    var wrap = findModalWrap(el);
+    if (!wrap) return false;
+    var cls = String(wrap.className || '');
+    if (cls.indexOf('-leave') !== -1) return true;
+    var main = wrap.closest && wrap.closest('.vj-modal-main');
+    return Boolean(main && String(main.className || '').indexOf('-leave') !== -1);
+  }
+
+  function flushLeavingModal(el) {
+    var wrap = findModalWrap(el);
+    if (!wrap || !isModalLeaving(wrap)) return false;
+    try {
+      wrap.dispatchEvent(new Event('animationend', { bubbles: true }));
+    } catch (err) {
+      /* ignore */
+    }
+    try {
+      wrap.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }));
+    } catch (err) {
+      /* ignore */
+    }
+    return true;
+  }
+
   function detectAlert() {
     var result = { idle: false, conflict: false, conflictText: '' };
     var prompts = document.querySelectorAll('p, [class*="timeout_txt"]');
@@ -152,6 +184,10 @@
       var text = normText(el.textContent);
       if (text.indexOf('你还在屏幕前吗') === -1) continue;
       if (!hasConfirmButton(el)) continue;
+      if (isModalLeaving(el)) {
+        flushLeavingModal(el);
+        continue;
+      }
       result.idle = true;
       break;
     }
@@ -224,14 +260,16 @@
     try {
       var win = el.ownerDocument && el.ownerDocument.defaultView;
       if (!win) return false;
-      el.dispatchEvent(
-        new win.MouseEvent('click', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          button: 0,
-        }),
-      );
+      var opts = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: win,
+        button: 0,
+      };
+      el.dispatchEvent(new win.MouseEvent('mousedown', opts));
+      el.dispatchEvent(new win.MouseEvent('mouseup', opts));
+      el.dispatchEvent(new win.MouseEvent('click', opts));
       return true;
     } catch (err) {
       try {
@@ -240,6 +278,70 @@
       } catch (err2) {
         return false;
       }
+    }
+  }
+
+  function sendActivityKeepAlive(now) {
+    if (now - lastKeepAliveAt < KEEP_ALIVE_INTERVAL_MS) return;
+    lastKeepAliveAt = now;
+    try {
+      document.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        }),
+      );
+    } catch (err) {
+      /* ignore */
+    }
+    try {
+      if ('ontouchstart' in window && typeof Event === 'function') {
+        document.dispatchEvent(
+          new Event('touchstart', { bubbles: true, cancelable: true }),
+        );
+      }
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  function restartVideoTiming() {
+    var video = document.querySelector('video');
+    if (!video || video.ended) return;
+    if (video.paused) {
+      try {
+        if (cfg.muted) video.muted = true;
+        var attempt = video.play();
+        if (attempt && typeof attempt.catch === 'function') {
+          attempt.catch(function () {});
+        }
+      } catch (err) {
+        /* ignore */
+      }
+      return;
+    }
+    // 51vj clears its timing chain when the idle modal opens and skips
+    // handleTiming(0) for video coursewares on dismiss; a short pause/play
+    // cycle triggers handleVideoOnPlay so server progress reporting resumes.
+    try {
+      video.pause();
+      setTimeout(function () {
+        if (!cfg.autoPlay || manualPaused || video.ended || !video.paused) {
+          return;
+        }
+        try {
+          if (cfg.muted) video.muted = true;
+          var retry = video.play();
+          if (retry && typeof retry.catch === 'function') {
+            retry.catch(function () {});
+          }
+        } catch (err) {
+          /* ignore */
+        }
+      }, 150);
+    } catch (err) {
+      /* ignore */
     }
   }
 
@@ -672,6 +774,7 @@
     accessDeniedReportedHref = '';
     lastPlayAttemptAt = 0;
     lastBigBtnClickAt = 0;
+    lastKeepAliveAt = 0;
     resumedReportedKey = '';
     lastTrustedPointer = null;
     lastStatusSignature = '';
@@ -1053,10 +1156,23 @@
       var route = parseRoute(location.href);
       var alert = detectAlert();
 
-      if (alert.idle && cfg.autoPlay && now - lastIdleClickAt >= 900) {
+      if (
+        alert.idle &&
+        cfg.autoPlay &&
+        now - lastIdleClickAt >= IDLE_CLICK_COOLDOWN_MS
+      ) {
         var confirm = findConfirmButton();
         if (confirm && clickElement(confirm)) {
           lastIdleClickAt = now;
+          lastKeepAliveAt = now;
+          (function (el) {
+            setTimeout(function () {
+              flushLeavingModal(el);
+              if (cfg.autoPlay && !detectAlert().idle) {
+                restartVideoTiming();
+              }
+            }, 400);
+          })(confirm);
           post({
             kind: 'event',
             event: 'idle_confirm',
@@ -1082,6 +1198,9 @@
       var video = document.querySelector('video');
       if (route && cfg.autoPlay) {
         ensurePlayback(now, route, alert);
+        if (!alert.idle && !alert.conflict && video && !video.paused && !video.ended) {
+          sendActivityKeepAlive(now);
+        }
         maybeReportEnded(route, video, now);
       } else if (route && cfg.oneShotPlay) {
         ensureOneShotPlayback(now, route, alert);

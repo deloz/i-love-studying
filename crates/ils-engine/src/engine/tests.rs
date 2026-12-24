@@ -1174,3 +1174,28 @@ fn access_denied_event_sets_notice_and_pauses_running() {
     drop(engine);
     let _ = responder.join();
 }
+
+#[test]
+fn route_stall_guard_tracks_last_percent_progress_not_route_start() {
+    let (mut engine, _tx, responder) = build_test_engine("route-stall-progress", None);
+    engine.login = LoginState::LoggedIn;
+    engine.run_status = RunStatus::Running;
+    let now = Instant::now();
+    let long_ago = now
+        .checked_sub(ROUTE_STALL_LIMIT + Duration::from_secs(60))
+        .unwrap_or(now);
+    engine.track.route_started_at = Some(long_ago);
+    engine.track.last_percent_progress_at = Some(now);
+    engine.track.best_percent = Decimal::from(80);
+
+    engine.tick_running(now);
+    assert_eq!(engine.run_status, RunStatus::Running);
+
+    engine.track.last_percent_progress_at = Some(long_ago);
+    engine.tick_running(now);
+    assert_eq!(engine.run_status, RunStatus::Paused);
+    assert_eq!(engine.pause_reason, Some(PauseReason::Guard));
+
+    drop(engine);
+    let _ = responder.join();
+}
