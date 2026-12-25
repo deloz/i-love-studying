@@ -1176,6 +1176,26 @@ fn access_denied_event_sets_notice_and_pauses_running() {
 }
 
 #[test]
+fn login_error_page_sets_diagnostic_notice_without_probing() {
+    let (mut engine, _tx, responder) = build_test_engine("login-error-page", None);
+    engine.login = LoginState::WaitingQr;
+
+    engine.on_hello("https://qy.51vj.cn/error/login_error.html", "温馨提示");
+
+    assert_eq!(engine.login, LoginState::NeedLogin);
+    assert!(
+        engine
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("登录失败") && n.contains("corpid") && n.contains("appid"))
+    );
+    assert!(engine.last_login_probe_at.is_none());
+
+    drop(engine);
+    let _ = responder.join();
+}
+
+#[test]
 fn route_stall_guard_tracks_last_percent_progress_not_route_start() {
     let (mut engine, _tx, responder) = build_test_engine("route-stall-progress", None);
     engine.login = LoginState::LoggedIn;

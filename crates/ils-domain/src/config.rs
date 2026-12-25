@@ -85,6 +85,10 @@ impl SchoolConfig {
         if appid.chars().any(char::is_whitespace) {
             return Err(ConfigError::InvalidAppId);
         }
+        if corpid.bytes().all(|b| b.is_ascii_digit()) && !appid.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(ConfigError::SwappedSchoolIds);
+        }
         let course_appid = self.course_appid.trim();
         if !course_appid.is_empty() && course_appid.chars().any(char::is_whitespace) {
             return Err(ConfigError::InvalidCourseAppId);
