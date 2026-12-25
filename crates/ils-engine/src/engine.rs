@@ -469,10 +469,13 @@ impl StudyEngine {
             {
                 consider(due);
             }
-            if let Some(started) = self.track.route_started_at
+            if let Some(progress_at) = self
+                .track
+                .last_percent_progress_at
+                .or(self.track.route_started_at)
                 && self.track.best_percent < Decimal::ONE_HUNDRED
             {
-                consider(started + ROUTE_STALL_LIMIT);
+                consider(progress_at + ROUTE_STALL_LIMIT);
             }
             if self.config.auto_refresh_sec > 0
                 && self.track.active_route.is_some()

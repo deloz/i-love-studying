@@ -69,8 +69,11 @@ impl StudyEngine {
             return;
         }
 
-        if let Some(started) = self.track.route_started_at
-            && now.duration_since(started) > ROUTE_STALL_LIMIT
+        if let Some(progress_at) = self
+            .track
+            .last_percent_progress_at
+            .or(self.track.route_started_at)
+            && now.duration_since(progress_at) > ROUTE_STALL_LIMIT
             && self.track.best_percent < Decimal::ONE_HUNDRED
         {
             let percent = round_integer(self.track.dom_percent.unwrap_or(self.track.best_percent));
