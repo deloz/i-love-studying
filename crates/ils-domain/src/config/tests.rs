@@ -139,6 +139,17 @@ fn validates_whitespace_and_missing_school_ids() {
         same_custom_course.validate_school_ids(),
         Err(ConfigError::AppIdMatchesCourseAppId)
     );
+
+    let swapped = SchoolConfig {
+        corpid: "1003".to_string(),
+        appid: "wpDemoCorpId00000000000000000001".to_string(),
+        ..SchoolConfig::default()
+    };
+    assert_eq!(
+        swapped.validate_school_ids(),
+        Err(ConfigError::SwappedSchoolIds)
+    );
+    assert!(!swapped.is_configured());
 }
 
 #[test]

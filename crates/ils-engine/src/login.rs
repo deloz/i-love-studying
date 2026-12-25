@@ -21,6 +21,10 @@ fn is_login_path(path: &str) -> bool {
         || lower.starts_with("/login/")
 }
 
+fn is_login_error_path(path: &str) -> bool {
+    path.to_ascii_lowercase().contains("/error/login_error")
+}
+
 fn is_school_host(host: &str) -> bool {
     host == "qy.51vj.cn" || host.ends_with(".51vj.cn")
 }
@@ -238,6 +242,38 @@ impl StudyEngine {
             return;
         }
         if !is_school_host(&host) {
+            return;
+        }
+        if is_login_error_path(&path) {
+            let message = "登录失败（51vj 返回错误页），请检查设置中的企业 ID（corpid）与应用 ID（appid）是否正确或是否填反";
+            let already_notified =
+                self.login == LoginState::NeedLogin && self.notice.as_deref() == Some(message);
+            if matches!(
+                self.login,
+                LoginState::LoggedIn | LoginState::VerifyingSession
+            ) {
+                self.pending_auth_verify_at = None;
+                self.pending_auth_reason = None;
+                self.syncing = false;
+                self.last_online_refresh_at = None;
+                self.last_course_check_at = None;
+                self.unplayable_plans.clear();
+                self.last_cookie_snapshot_at = None;
+                self.send_webview(WebViewCmd::ClearCookiesVault);
+                if self.run_status == RunStatus::Running {
+                    self.pause_learning_run(
+                        "登录失败，已暂停自动轮换",
+                        true,
+                        PauseReason::SessionReset,
+                    );
+                }
+            }
+            self.login = LoginState::NeedLogin;
+            self.notice = Some(Arc::from(message));
+            if !already_notified {
+                self.log_warn("desktop", message);
+            }
+            self.dirty = true;
             return;
         }
         if is_login_path(&path) {

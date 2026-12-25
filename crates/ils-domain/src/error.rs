@@ -40,6 +40,10 @@ pub enum ConfigError {
     MissingAppId,
     #[error("应用 ID（appid）不能包含空白字符")]
     InvalidAppId,
+    #[error(
+        "企业 ID（corpid）与应用 ID（appid）似乎填反了：corpid 通常以 wp/ww 开头，appid 为纯数字"
+    )]
+    SwappedSchoolIds,
     #[error("课程 AppID（courseAppid）不能包含空白字符")]
     InvalidCourseAppId,
     #[error(
