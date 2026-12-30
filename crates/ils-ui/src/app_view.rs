@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use gpui::{
-    ActivityGuard, AnyWindowHandle, Context, Entity, FocusHandle, Focusable, Render, ScrollHandle,
-    SharedString, Subscription, Task, Window, actions, div, point, prelude::*, px, rgb,
+    ActivityGuard, AnyWindowHandle, ClipboardItem, Context, Entity, FocusHandle, Focusable, Render,
+    ScrollHandle, SharedString, Subscription, Task, Window, actions, div, point, prelude::*, px,
+    rgb,
 };
 use ils_domain::catalog_view::{
     CHAPTER_PAGE_SIZE, CourseFilter, CourseSort, filter_and_sort_indices,
@@ -32,10 +33,17 @@ use crate::theme::{
     COLOR_TEXT, LEFT_PANEL_W, shared_str, ui_font_family,
 };
 use crate::views::{
-    catalog::render_catalog, chapters::render_chapters_view, courses::render_courses,
-    header::render_header, logs::render_logs, notice::render_notice_card,
-    overview::render_overview, run_banner::render_run_banner, settings::render_settings,
-    setup_modal::render_setup_modal, tabs::render_tabs,
+    catalog::render_catalog,
+    chapters::render_chapters_view,
+    courses::render_courses,
+    header::render_header,
+    logs::{format_diagnostic_logs, render_logs},
+    notice::render_notice_card,
+    overview::render_overview,
+    run_banner::render_run_banner,
+    settings::render_settings,
+    setup_modal::render_setup_modal,
+    tabs::render_tabs,
 };
 
 actions!(root_view, [DismissOverlay]);
@@ -153,12 +161,14 @@ pub struct RootViewConfig {
     pub window_handle: Option<AnyWindowHandle>,
     pub quitting: Arc<AtomicBool>,
     pub config_path_hint: String,
+    pub log_dir_hint: String,
 }
 
 impl std::fmt::Debug for RootViewConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RootViewConfig")
             .field("config_path_hint", &self.config_path_hint)
+            .field("log_dir_hint", &self.log_dir_hint)
             .finish_non_exhaustive()
     }
 }
@@ -175,8 +185,11 @@ pub struct RootView {
     window_handle: Option<AnyWindowHandle>,
     quitting: Arc<AtomicBool>,
     config_path_hint: SharedString,
+    log_dir_hint: SharedString,
     course_cache: CourseListCache,
     logs_expanded: bool,
+    logs_copied: bool,
+    logs_copy_reset_task: Option<Task<()>>,
     overview_collapsed: bool,
     settings_open: bool,
     editing_account: bool,
@@ -505,8 +518,11 @@ impl RootView {
             window_handle: config.window_handle,
             quitting: config.quitting,
             config_path_hint: SharedString::from(config.config_path_hint),
+            log_dir_hint: SharedString::from(config.log_dir_hint),
             course_cache: CourseListCache::new(),
             logs_expanded: false,
+            logs_copied: false,
+            logs_copy_reset_task: None,
             overview_collapsed: false,
             settings_open: false,
             editing_account: false,
@@ -626,6 +642,31 @@ impl RootView {
     #[must_use]
     pub fn logs_expanded(&self) -> bool {
         self.logs_expanded
+    }
+
+    #[must_use]
+    pub fn logs_copied(&self) -> bool {
+        self.logs_copied
+    }
+
+    #[must_use]
+    pub fn log_dir_hint(&self) -> &SharedString {
+        &self.log_dir_hint
+    }
+
+    pub fn copy_diagnostic_logs(&mut self, cx: &mut Context<'_, Self>) {
+        let report = format_diagnostic_logs(&self.state, self.log_dir_hint.as_ref());
+        cx.write_to_clipboard(ClipboardItem::new_string(report));
+        self.logs_copied = true;
+        self.logs_copy_reset_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |root: &mut RootView, cx| {
+                root.logs_copied = false;
+                root.logs_copy_reset_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     #[must_use]

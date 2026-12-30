@@ -1,7 +1,8 @@
 //! Collapsible runtime log drawer with inline clear action and aligned columns.
 
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px, rgb};
-use ils_domain::model::LogLevel;
+use ils_domain::model::{LogLevel, UiSnapshot};
+use ils_domain::urls::{format_appid_for_log, mask_secret, redact_url_for_log};
 
 use crate::app_view::RootView;
 use crate::components::{ButtonSize, ButtonVariant, action_button};
@@ -11,10 +12,62 @@ use crate::theme::{
     shared_str,
 };
 
+/// Build a redacted plain-text diagnostic report suitable for clipboard export.
+#[must_use]
+pub(crate) fn format_diagnostic_logs(snapshot: &UiSnapshot, log_dir_hint: &str) -> String {
+    let mut lines = Vec::with_capacity(snapshot.logs.len().saturating_add(7));
+    lines.push(format!(
+        "我爱学习 诊断日志 v{} ({}/{})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    lines.push(format!(
+        "登录状态: {} ({})",
+        snapshot.login.label(),
+        snapshot.login.as_str()
+    ));
+    let page_url = if snapshot.page_url.trim().is_empty() {
+        "-".to_string()
+    } else {
+        redact_url_for_log(&snapshot.page_url)
+    };
+    let page_title = if snapshot.page_title.trim().is_empty() {
+        "-"
+    } else {
+        snapshot.page_title.as_ref()
+    };
+    lines.push(format!("当前页面: {page_url} ({page_title})"));
+    lines.push(format!(
+        "配置摘要: corpid={}, appid={}, courseAppid={}",
+        mask_secret(&snapshot.config.corpid),
+        format_appid_for_log(&snapshot.config.appid),
+        format_appid_for_log(&snapshot.config.course_appid)
+    ));
+    lines.push(format!("日志目录: {log_dir_hint}"));
+    lines.push(format!("--- 日志条目 ({}) ---", snapshot.logs.len()));
+    for entry in snapshot.logs.iter() {
+        let level = match entry.level {
+            LogLevel::Info => "INFO",
+            LogLevel::Warn => "WARN",
+            LogLevel::Error => "ERROR",
+        };
+        lines.push(format!(
+            "{} [{level}] [{}] {}",
+            format_clock_of_day(entry.at),
+            entry.source,
+            entry.message
+        ));
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn render_logs(view: &RootView, cx: &mut Context<'_, RootView>) -> AnyElement {
     let state = view.state();
     let count = state.logs.len();
     let expanded = view.logs_expanded();
+    let copied = view.logs_copied();
+    let log_dir_hint = view.log_dir_hint().clone();
 
     let header = div()
         .flex()
@@ -79,6 +132,18 @@ pub(crate) fn render_logs(view: &RootView, cx: &mut Context<'_, RootView>) -> An
         )
         .when(expanded, |el| {
             el.child(
+                action_button(
+                    "logs-copy",
+                    if copied { "已复制" } else { "复制" },
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.copy_diagnostic_logs(cx);
+                })),
+            )
+            .child(
                 action_button(
                     "logs-clear",
                     "清空",
@@ -185,8 +250,23 @@ pub(crate) fn render_logs(view: &RootView, cx: &mut Context<'_, RootView>) -> An
                 .children(log_lines)
                 .into_any_element()
         };
-        panel = panel.child(log_body);
+        panel = panel.child(log_body).child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(rgb(COLOR_BORDER))
+                .truncate()
+                .text_size(px(10.5))
+                .text_color(rgb(COLOR_DIM))
+                .child(format!("日志目录：{log_dir_hint}")),
+        );
     }
 
     panel.into_any_element()
 }
+
+#[cfg(test)]
+mod tests;

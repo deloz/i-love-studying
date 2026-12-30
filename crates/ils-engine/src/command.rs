@@ -34,7 +34,26 @@ pub enum EngineMsg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebViewLifecycleEvent {
-    Ready,
+    Ready {
+        restored_cookies: usize,
+        restore_error: Option<String>,
+    },
+    NavigationStarting {
+        url: String,
+    },
+    PageLoadFinished {
+        url: String,
+    },
+    PopupRedirected {
+        url: String,
+    },
+    PopupBlocked {
+        url: String,
+    },
+    NavigationFailed {
+        url: String,
+        error: String,
+    },
     ProcessTerminated,
     InitFailed(String),
 }

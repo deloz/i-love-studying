@@ -118,3 +118,17 @@ fn truncates_multibyte_messages_on_char_boundaries() {
     let truncated = truncate_chars(&msg, 5);
     assert_eq!(truncated, "学习进度正");
 }
+
+#[test]
+fn flushes_info_entries_immediately_to_disk() {
+    let dir = temp_dir("flush-info");
+    let mut store = LogStore::new(dir.clone());
+    store.push(LogLevel::Info, "login", "immediate info line");
+    let on_disk = read_tail_entries(store.active_file(), 10);
+    assert_eq!(
+        on_disk.back().map(|entry| &*entry.message),
+        Some("immediate info line")
+    );
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}

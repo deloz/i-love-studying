@@ -16,6 +16,8 @@
   var endedReportedKey = '';
   var oneShotPlayedKey = '';
   var accessDeniedReportedHref = '';
+  var loginErrorReportedHref = '';
+  var qrClickReportedHref = '';
   var lastPlayAttemptAt = 0;
   var lastBigBtnClickAt = 0;
   var lastBlockedReportAt = 0;
@@ -621,6 +623,15 @@
       document.getElementById('qrcode-login') || document.getElementById('qrcode');
     if (!button) return;
     qrClickedAt = now;
+    if (qrClickReportedHref !== location.href) {
+      qrClickReportedHref = location.href;
+      post({
+        kind: 'event',
+        event: 'qr_login_click',
+        href: location.href,
+        label: button.id || '',
+      });
+    }
     try {
       button.click();
     } catch (err) {
@@ -772,6 +783,8 @@
     endedReportedKey = '';
     oneShotPlayedKey = '';
     accessDeniedReportedHref = '';
+    loginErrorReportedHref = '';
+    qrClickReportedHref = '';
     lastPlayAttemptAt = 0;
     lastBigBtnClickAt = 0;
     lastKeepAliveAt = 0;
@@ -1130,6 +1143,27 @@
     }
   }
 
+  function detectLoginError() {
+    var host = String(location.hostname || '').toLowerCase();
+    if (host !== 'qy.51vj.cn' && host.slice(-8) !== '.51vj.cn') return;
+    if (document.querySelector('video')) return;
+    if (loginErrorReportedHref === location.href) return;
+    var bodyText = normText(document.body && document.body.innerText);
+    if (!bodyText) return;
+    if (
+      bodyText.indexOf('登录失败，请重试或联系管理员') !== -1 ||
+      (bodyText.indexOf('登录失败') !== -1 && bodyText.indexOf('联系管理员') !== -1)
+    ) {
+      loginErrorReportedHref = location.href;
+      post({
+        kind: 'event',
+        event: 'login_error',
+        href: location.href,
+        message: bodyText.slice(0, 120),
+      });
+    }
+  }
+
   function currentTickIntervalMs() {
     var route = parseRoute(location.href);
     if (
@@ -1206,6 +1240,7 @@
         ensureOneShotPlayback(now, route, alert);
       }
       detectAccessDenied();
+      detectLoginError();
       publishStatusIfChanged(now, false);
     } catch (err) {
       /* Never let a DOM race kill the controller loop. */
@@ -1219,6 +1254,15 @@
       lower.indexOf('qrcode-login') !== -1 ||
       lower.indexOf('wwopen/sso/qrconnect') !== -1
     );
+  }
+
+  function safeUrlSummary(raw) {
+    try {
+      var parsed = new URL(String(raw || ''));
+      return parsed.host + parsed.pathname;
+    } catch (err) {
+      return '';
+    }
   }
 
   var apiSeq = 0;
@@ -1330,13 +1374,18 @@
       fetch(url, options)
         .then(function (response) {
           var finalUrl = response.url || '';
+          var finalSummary = safeUrlSummary(finalUrl);
           if (finalUrl && finalUrl.indexOf('https://qy.51vj.cn') !== 0) {
-            var authErr = new Error('登录态已失效，请重新扫码登录');
+            var authErr = new Error(
+              finalSummary
+                ? '登录态已失效，请求被重定向至 ' + finalSummary
+                : '登录态已失效，请重新扫码登录',
+            );
             authErr.ilsKind = 'auth';
             throw authErr;
           }
           if (response.status === 401 || response.status === 403) {
-            var statusErr = new Error('尚未登录或会话已过期');
+            var statusErr = new Error('尚未登录或会话已过期（HTTP ' + response.status + '）');
             statusErr.ilsKind = 'auth';
             throw statusErr;
           }
@@ -1353,12 +1402,15 @@
           var contentType = response.headers.get('content-type') || '';
           if (contentType.indexOf('text/html') !== -1) {
             return response.text().then(function (bodyText) {
-              var htmlErr = new Error(
-                isLoginHtml(bodyText)
-                  ? '接口返回登录页而非数据'
-                  : '接口返回异常 HTML 响应',
-              );
-              htmlErr.ilsKind = isLoginHtml(bodyText) ? 'auth' : 'network';
+              var loginHtml = isLoginHtml(bodyText);
+              var htmlMessage = loginHtml
+                ? '接口返回登录页而非数据'
+                : '接口返回异常 HTML 响应（HTTP ' + response.status + '）';
+              if (finalSummary) {
+                htmlMessage += '：' + finalSummary;
+              }
+              var htmlErr = new Error(htmlMessage);
+              htmlErr.ilsKind = loginHtml ? 'auth' : 'network';
               throw htmlErr;
             });
           }

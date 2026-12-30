@@ -5,13 +5,17 @@ use std::time::Instant;
 
 use ils_domain::model::{LoginState, RunStatus};
 use ils_domain::parse::parse_study_record;
-use ils_domain::urls::{build_my_lately_api_url, build_school_home_url, host_of, path_of};
+use ils_domain::urls::{
+    build_my_lately_api_url, build_school_home_url, host_of, path_of, redact_url_for_log,
+};
 
 use crate::command::WebViewCmd;
 use crate::engine::{
     AUTH_VERIFY_DELAY, ApiError, FORCE_NAV_THROTTLE, LOGIN_PROBE_INTERVAL, PauseReason,
     StudyEngine, WAKE_COURSE_CHECK_COOLDOWN, WAKE_PROBE_DELAY,
 };
+
+const LOGIN_ERROR_NOTICE: &str = "登录失败（51vj 返回错误页），请检查设置中的企业 ID（corpid）与应用 ID（appid）是否正确，并确认手机企业微信扫码时已切换至对应企业且拥有应用权限";
 
 fn is_login_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -25,11 +29,92 @@ fn is_login_error_path(path: &str) -> bool {
     path.to_ascii_lowercase().contains("/error/login_error")
 }
 
+fn is_other_error_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("/error/") && !is_login_path(&lower) && !is_login_error_path(&lower)
+}
+
+fn is_qr_login_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "open.work.weixin.qq.com" | "login.work.weixin.qq.com"
+    )
+}
+
 fn is_school_host(host: &str) -> bool {
     host == "qy.51vj.cn" || host.ends_with(".51vj.cn")
 }
 
 impl StudyEngine {
+    pub(crate) fn log_webview_navigation(&mut self, stage: &str, raw_url: &str) {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+            return;
+        }
+        let host = host_of(trimmed);
+        let path = path_of(trimmed);
+        if self.login == LoginState::LoggedIn
+            && is_school_host(&host)
+            && !is_login_path(&path)
+            && !is_login_error_path(&path)
+            && !is_other_error_path(&path)
+        {
+            return;
+        }
+        let redacted = redact_url_for_log(trimmed);
+        if self.last_logged_nav_url.as_deref() == Some(&redacted) {
+            return;
+        }
+        self.last_logged_nav_url = Some(redacted.clone());
+        self.log_info("webview", &format!("{stage}：{redacted}"));
+    }
+
+    pub(crate) fn handle_login_error(&mut self, href: &str, detail: Option<&str>) {
+        if matches!(
+            self.login,
+            LoginState::LoggedIn | LoginState::VerifyingSession
+        ) {
+            self.pending_auth_verify_at = None;
+            self.pending_auth_reason = None;
+            self.syncing = false;
+            self.last_online_refresh_at = None;
+            self.last_course_check_at = None;
+            self.unplayable_plans.clear();
+            self.last_cookie_snapshot_at = None;
+            self.send_webview(WebViewCmd::ClearCookiesVault);
+            if self.run_status == RunStatus::Running {
+                self.pause_learning_run(
+                    "登录失败，已暂停自动轮换",
+                    true,
+                    PauseReason::SessionReset,
+                );
+            }
+        }
+        self.login = LoginState::NeedLogin;
+        self.notice = Some(Arc::from(LOGIN_ERROR_NOTICE));
+
+        let target_href = if href.trim().is_empty() {
+            self.page_url.as_ref()
+        } else {
+            href
+        };
+        let redacted = redact_url_for_log(target_href);
+        let clean_detail = detail.map(str::trim).filter(|text| !text.is_empty());
+        let dedup_key = format!("{redacted}|{}", clean_detail.unwrap_or(""));
+        if self.last_login_error_log_key.as_deref() != Some(&dedup_key) {
+            self.last_login_error_log_key = Some(dedup_key);
+            let summary = self.config_log_summary();
+            let message = match clean_detail {
+                Some(text) => {
+                    format!("登录失败（url={redacted}，页面提示=「{text}」，当前配置 {summary}）")
+                }
+                None => format!("登录失败（url={redacted}，当前配置 {summary}）"),
+            };
+            self.log_warn("login", &message);
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn force_navigate(&mut self, url: &str) {
         let now = Instant::now();
         if let Some(last) = self.last_forced_nav_at
@@ -180,6 +265,8 @@ impl StudyEngine {
                     self.login = LoginState::LoggedIn;
                     self.pending_auth_verify_at = None;
                     self.pending_auth_reason = None;
+                    self.last_probe_auth_log = None;
+                    self.last_login_error_log_key = None;
                     self.notice = None;
                     if self.pause_reason == Some(PauseReason::SessionReset) {
                         self.pause_reason = None;
@@ -189,7 +276,12 @@ impl StudyEngine {
                     }
                     self.last_cookie_snapshot_at = Some(now);
                     self.send_webview(WebViewCmd::SnapshotCookies);
-                    self.log_info("desktop", "登录成功");
+                    let page_summary = redact_url_for_log(&self.page_url);
+                    if page_summary.is_empty() {
+                        self.log_info("desktop", "登录成功");
+                    } else {
+                        self.log_info("desktop", &format!("登录成功（当前页 {page_summary}）"));
+                    }
                     match self.full_sync() {
                         Ok(()) => {
                             if self.is_auto_watch_active() {
@@ -208,10 +300,19 @@ impl StudyEngine {
                     false
                 }
             },
-            Err(ApiError::Auth(_)) => {
+            Err(ApiError::Auth(message)) => {
                 let was_booting = self.login == LoginState::Booting;
                 self.login = LoginState::NeedLogin;
                 self.notice = Some(Arc::from("请使用企业微信扫描右侧二维码登录"));
+                let page_summary = redact_url_for_log(&self.page_url);
+                let dedup_key = format!("{page_summary}|{message}");
+                if self.last_probe_auth_log.as_deref() != Some(&dedup_key) {
+                    self.last_probe_auth_log = Some(dedup_key);
+                    self.log_info(
+                        "login",
+                        &format!("登录态探测未通过（当前页 {page_summary}）：{message}"),
+                    );
+                }
                 if was_booting {
                     self.force_navigate(&build_school_home_url(&self.config));
                 }
@@ -233,47 +334,32 @@ impl StudyEngine {
         }
         let host = host_of(href);
         let path = path_of(href);
-        if host == "open.work.weixin.qq.com" {
+        if is_qr_login_host(&host) {
             if self.login != LoginState::LoggedIn && self.login != LoginState::WaitingQr {
                 self.login = LoginState::WaitingQr;
                 self.notice = Some(Arc::from("请使用企业微信扫描右侧二维码登录"));
+                let redacted = redact_url_for_log(href);
+                self.last_logged_nav_url = Some(redacted.clone());
+                self.log_info("login", &format!("已进入企业微信扫码页：{redacted}"));
                 self.dirty = true;
             }
             return;
         }
         if !is_school_host(&host) {
+            if self.login != LoginState::LoggedIn
+                && !href.trim().is_empty()
+                && !href.trim().eq_ignore_ascii_case("about:blank")
+            {
+                let redacted = redact_url_for_log(href);
+                if self.last_logged_nav_url.as_deref() != Some(&redacted) {
+                    self.last_logged_nav_url = Some(redacted.clone());
+                    self.log_warn("login", &format!("登录过程中跳转到非预期域名：{redacted}"));
+                }
+            }
             return;
         }
         if is_login_error_path(&path) {
-            let message = "登录失败（51vj 返回错误页），请检查设置中的企业 ID（corpid）与应用 ID（appid）是否正确或是否填反";
-            let already_notified =
-                self.login == LoginState::NeedLogin && self.notice.as_deref() == Some(message);
-            if matches!(
-                self.login,
-                LoginState::LoggedIn | LoginState::VerifyingSession
-            ) {
-                self.pending_auth_verify_at = None;
-                self.pending_auth_reason = None;
-                self.syncing = false;
-                self.last_online_refresh_at = None;
-                self.last_course_check_at = None;
-                self.unplayable_plans.clear();
-                self.last_cookie_snapshot_at = None;
-                self.send_webview(WebViewCmd::ClearCookiesVault);
-                if self.run_status == RunStatus::Running {
-                    self.pause_learning_run(
-                        "登录失败，已暂停自动轮换",
-                        true,
-                        PauseReason::SessionReset,
-                    );
-                }
-            }
-            self.login = LoginState::NeedLogin;
-            self.notice = Some(Arc::from(message));
-            if !already_notified {
-                self.log_warn("desktop", message);
-            }
-            self.dirty = true;
+            self.handle_login_error(href, None);
             return;
         }
         if is_login_path(&path) {
@@ -285,9 +371,20 @@ impl StudyEngine {
             } else if self.login != LoginState::NeedLogin {
                 self.login = LoginState::NeedLogin;
                 self.notice = Some(Arc::from("请使用企业微信扫描右侧二维码登录"));
+                let redacted = redact_url_for_log(href);
+                self.last_logged_nav_url = Some(redacted.clone());
+                self.log_info("login", &format!("已进入登录入口页：{redacted}"));
                 self.dirty = true;
             }
             return;
+        }
+
+        if self.login != LoginState::LoggedIn && is_other_error_path(&path) {
+            let redacted = redact_url_for_log(href);
+            if self.last_logged_nav_url.as_deref() != Some(&redacted) {
+                self.last_logged_nav_url = Some(redacted.clone());
+                self.log_warn("login", &format!("访问 51vj 返回错误页：{redacted}"));
+            }
         }
 
         if self.login != LoginState::LoggedIn && self.login != LoginState::VerifyingSession {

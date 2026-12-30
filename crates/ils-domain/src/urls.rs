@@ -343,5 +343,107 @@ pub fn path_of(url: &str) -> String {
         .map_or_else(String::new, |parsed| parsed.path().to_string())
 }
 
+const LOG_URL_MAX_CHARS: usize = 240;
+
+/// Mask a secret or enterprise identifier while keeping short prefix and suffix hints.
+#[must_use]
+pub fn mask_secret(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 10 {
+        return "••••••".to_string();
+    }
+    let head: String = chars.get(..4).into_iter().flatten().copied().collect();
+    let tail_start = chars.len().saturating_sub(4);
+    let tail: String = chars
+        .get(tail_start..)
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    format!("{head}••••••{tail}")
+}
+
+/// Format an `appid` for logs, masking non-numeric values to avoid leaking swapped `corpid`s.
+#[must_use]
+pub fn format_appid_for_log(appid: &str) -> String {
+    let trimmed = appid.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        trimmed.to_string()
+    } else {
+        mask_secret(trimmed)
+    }
+}
+
+fn format_url_origin_and_path(parsed: &Url) -> String {
+    let host = parsed.host_str().unwrap_or_default();
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
+        None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
+    }
+}
+
+fn redact_nested_url(raw: &str) -> String {
+    let Ok(nested) = Url::parse(raw.trim()) else {
+        return "[redacted]".to_string();
+    };
+    if matches!(nested.scheme(), "http" | "https") {
+        format_url_origin_and_path(&nested)
+    } else {
+        "[redacted]".to_string()
+    }
+}
+
+fn truncate_log_url(value: String) -> String {
+    match value.char_indices().nth(LOG_URL_MAX_CHARS) {
+        Some((byte_idx, _)) => format!("{}…", value.get(..byte_idx).unwrap_or(&value)),
+        None => value,
+    }
+}
+
+/// Sanitize a URL for diagnostic logs using a strict query parameter allowlist.
+///
+/// Drops URL fragments, masks `corpid`/`providercorpid` and non-numeric `appid` values,
+/// strips query strings from nested `goto`/`redirect_uri` parameters, and replaces all
+/// other query values with `[redacted]`.
+#[must_use]
+pub fn redact_url_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return "about:blank".to_string();
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return "[invalid-url]".to_string();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return format!("{}:[redacted]", parsed.scheme());
+    }
+
+    let mut out = format_url_origin_and_path(&parsed);
+    let mut first = true;
+    for (key, value) in parsed.query_pairs() {
+        let lower_key = key.to_ascii_lowercase();
+        let safe_value = match lower_key.as_str() {
+            "parentid" | "courseid" | "planid" | "loginmode" | "state" | "usertype" | "errcode"
+            | "errmsg" | "view" | "type" | "page" | "size" | "sort" => value.into_owned(),
+            "appid" => format_appid_for_log(&value),
+            "corpid" | "providercorpid" => mask_secret(&value),
+            "goto" | "redirect_uri" => redact_nested_url(&value),
+            _ => "[redacted]".to_string(),
+        };
+        out.push(if first { '?' } else { '&' });
+        first = false;
+        out.push_str(&key);
+        out.push('=');
+        out.push_str(&safe_value);
+    }
+    truncate_log_url(out)
+}
+
 #[cfg(test)]
 mod tests;

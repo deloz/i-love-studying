@@ -374,6 +374,22 @@ impl StudyEngine {
                 self.log_info("content", "检测到手动暂停播放，本轮保持暂停");
                 self.dirty = true;
             }
+            "qr_login_click" => {
+                let label = payload
+                    .label
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or("二维码按钮");
+                self.log_info("login", &format!("已自动触发扫码登录入口（{label}）"));
+            }
+            "login_error" => {
+                let href = if payload.href.trim().is_empty() {
+                    self.page_url.to_string()
+                } else {
+                    payload.href.clone()
+                };
+                self.handle_login_error(&href, payload.message.as_deref());
+            }
             "access_denied" => {
                 let message = payload
                     .message

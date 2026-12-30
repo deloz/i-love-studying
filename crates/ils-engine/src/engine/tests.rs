@@ -1219,3 +1219,234 @@ fn route_stall_guard_tracks_last_percent_progress_not_route_start() {
     drop(engine);
     let _ = responder.join();
 }
+
+#[test]
+fn startup_log_includes_version_and_masked_config() {
+    let paths = test_paths("startup-log-summary");
+    let config = SchoolConfig {
+        corpid: "wpSecretCorpId000000000000009999".to_string(),
+        appid: "1003".to_string(),
+        course_appid: "35".to_string(),
+        ..SchoolConfig::default()
+    };
+    let logs = LogStore::new(paths.log_dir.clone());
+    let shared = SharedState::new(UiSnapshot::default());
+    let (ui_tx, _ui_rx) = async_channel::unbounded();
+    let (engine_tx, engine_rx) = unbounded();
+    let engine = StudyEngine::new(
+        paths.clone(),
+        config,
+        logs,
+        shared.clone(),
+        ui_tx,
+        engine_rx,
+        "http://127.0.0.1:17863".to_string(),
+        17863,
+    );
+    let handle = std::thread::spawn(move || engine.run());
+    let _ = engine_tx.send(EngineMsg::Shutdown);
+    let _ = handle.join();
+
+    let snap = shared.snapshot.load();
+    let startup_msg = snap.logs.first().map_or("", |entry| entry.message.as_ref());
+    assert!(startup_msg.contains(env!("CARGO_PKG_VERSION")));
+    assert!(startup_msg.contains("wpSe••••••9999"));
+    assert!(startup_msg.contains("appid=1003"));
+    assert!(!startup_msg.contains("wpSecretCorpId000000000000009999"));
+    let _ = std::fs::remove_dir_all(&paths.config_dir);
+}
+
+#[test]
+fn webview_navigation_logs_redacted_and_deduped_and_skips_logged_in_courseware() {
+    let (mut engine, _tx, responder) = build_test_engine("webview-nav-logs", None);
+    engine.login = LoginState::WaitingQr;
+
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::Ready {
+            restored_cookies: 3,
+            restore_error: None,
+        }),
+        false,
+    );
+    let callback = "https://qy.51vj.cn/wechat/login?corpid=wpSecretCorpId000000000000009999&appid=1003&auth_code=TOP_SECRET";
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::NavigationStarting {
+            url: callback.to_string(),
+        }),
+        false,
+    );
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::PageLoadFinished {
+            url: callback.to_string(),
+        }),
+        false,
+    );
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::PopupRedirected {
+            url: "https://qy.51vj.cn/app/home/school?appid=1003&corpid=wpSecretCorpId000000000000009999".to_string(),
+        }),
+        false,
+    );
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::PopupBlocked {
+            url: "https://evil.example/oauth?token=abc".to_string(),
+        }),
+        false,
+    );
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::NavigationFailed {
+            url: "https://qy.51vj.cn/app/home/school?appid=1003&corpid=wpSecretCorpId000000000000009999".to_string(),
+            error: "timeout".to_string(),
+        }),
+        false,
+    );
+
+    let messages: Vec<String> = engine
+        .logs
+        .entries()
+        .into_iter()
+        .map(|entry| entry.message.to_string())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("已恢复 3 条登录 Cookie"))
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.contains("/wechat/login?"))
+            .count(),
+        1
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|m| !m.contains("wpSecretCorpId000000000000009999")
+                && !m.contains("TOP_SECRET")
+                && !m.contains("token=abc"))
+    );
+
+    engine.login = LoginState::LoggedIn;
+    let count_before = engine.logs.entries().len();
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::NavigationStarting {
+            url: "https://qy.51vj.cn/app/weschool/courseware/1/2?courseId=9&planId=8".to_string(),
+        }),
+        false,
+    );
+    assert_eq!(engine.logs.entries().len(), count_before);
+
+    engine.handle_message(
+        EngineMsg::WebViewEvent(WebViewLifecycleEvent::NavigationStarting {
+            url: "https://qy.51vj.cn/error/pcBrowserWechatLogin.html?appid=1003".to_string(),
+        }),
+        false,
+    );
+    assert_eq!(engine.logs.entries().len(), count_before + 1);
+
+    drop(engine);
+    let _ = responder.join();
+}
+
+#[test]
+fn probe_login_auth_failure_logs_reason_and_deduplicates() {
+    let auth_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (mut engine, _tx, responder) = build_test_engine("probe-auth-log", Some(auth_flag));
+    engine.login = LoginState::Booting;
+    engine.page_url = Arc::from(
+        "https://qy.51vj.cn/wechat/login?corpid=wpSecretCorpId000000000000009999&auth_code=SECRET",
+    );
+
+    assert!(!engine.probe_login());
+    assert!(!engine.probe_login());
+
+    let auth_logs: Vec<String> = engine
+        .logs
+        .entries()
+        .into_iter()
+        .map(|entry| entry.message.to_string())
+        .filter(|m| m.contains("登录态探测未通过"))
+        .collect();
+    assert_eq!(auth_logs.len(), 1);
+    assert!(
+        auth_logs
+            .first()
+            .is_some_and(|m| m.contains("unauthorized") && !m.contains("SECRET"))
+    );
+
+    drop(engine);
+    let _ = responder.join();
+}
+
+#[test]
+fn dom_login_error_and_qr_click_and_unexpected_host_log_diagnostics() {
+    let (mut engine, _tx, responder) = build_test_engine("dom-login-error", None);
+    engine.login = LoginState::WaitingQr;
+
+    engine.handle_agent(&crate::agent_dispatch::AgentMessage::Event(
+        crate::agent_dispatch::AgentEventPayload {
+            event: "qr_login_click".to_string(),
+            label: Some("qrcode-login".to_string()),
+            href: "https://qy.51vj.cn/error/pcBrowserWechatLogin.html".to_string(),
+            ..Default::default()
+        },
+    ));
+    engine.on_route("https://untrusted.example/sso?code=HIDDEN", "SSO");
+    engine.handle_agent(&crate::agent_dispatch::AgentMessage::Event(
+        crate::agent_dispatch::AgentEventPayload {
+            event: "login_error".to_string(),
+            href: "https://qy.51vj.cn/wechat/login?corpid=wpSecretCorpId000000000000009999&auth_code=HIDDEN".to_string(),
+            message: Some("登录失败，请重试或联系管理员".to_string()),
+            ..Default::default()
+        },
+    ));
+    engine.handle_agent(&crate::agent_dispatch::AgentMessage::Event(
+        crate::agent_dispatch::AgentEventPayload {
+            event: "login_error".to_string(),
+            href: "https://qy.51vj.cn/wechat/login?corpid=wpSecretCorpId000000000000009999&auth_code=HIDDEN".to_string(),
+            message: Some("登录失败，请重试或联系管理员".to_string()),
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(engine.login, LoginState::NeedLogin);
+    assert!(
+        engine
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("登录失败") && n.contains("corpid") && n.contains("appid"))
+    );
+
+    let messages: Vec<String> = engine
+        .logs
+        .entries()
+        .into_iter()
+        .map(|entry| entry.message.to_string())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("已自动触发扫码登录入口（qrcode-login）"))
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("登录过程中跳转到非预期域名") && m.contains("code=[redacted]"))
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.contains("页面提示=「登录失败，请重试或联系管理员」"))
+            .count(),
+        1
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|m| !m.contains("HIDDEN") && !m.contains("wpSecretCorpId000000000000009999"))
+    );
+
+    drop(engine);
+    let _ = responder.join();
+}

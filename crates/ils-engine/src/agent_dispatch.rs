@@ -109,6 +109,8 @@ pub struct AgentEventPayload {
     #[serde(default)]
     pub route_key: String,
     #[serde(default)]
+    pub href: String,
+    #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
     pub label: Option<String>,

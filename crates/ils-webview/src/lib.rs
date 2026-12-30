@@ -64,6 +64,7 @@ pub struct WebViewHost {
     platform: platform::PlatformState,
     bounds: BoundsTracker,
     dispatch: Arc<Mutex<ApiDispatchQueue>>,
+    engine_tx: Sender<EngineMsg>,
     vault: SessionVault,
     visible: bool,
     memory_low: bool,
@@ -101,19 +102,30 @@ impl WebViewHost {
             platform,
             bounds: BoundsTracker::default(),
             dispatch,
+            engine_tx: engine_tx.clone(),
             vault,
             visible: true,
             memory_low: false,
             home_url: config.home_url,
         };
 
-        match host.restore_cookies() {
-            Ok(count) => tracing::info!(restored = count, "restored school cookies into WebView"),
-            Err(err) => tracing::warn!(error = %err, "failed to restore persisted cookies"),
-        }
+        let (restored_cookies, restore_error) = match host.restore_cookies() {
+            Ok(count) => {
+                tracing::info!(restored = count, "restored school cookies into WebView");
+                (count, None)
+            }
+            Err(err) => {
+                let message = err.to_string();
+                tracing::warn!(error = %message, "failed to restore persisted cookies");
+                (0, Some(message))
+            }
+        };
 
         host.load_url(&host.home_url);
-        let _ = engine_tx.send(EngineMsg::WebViewEvent(WebViewLifecycleEvent::Ready));
+        let _ = engine_tx.send(EngineMsg::WebViewEvent(WebViewLifecycleEvent::Ready {
+            restored_cookies,
+            restore_error,
+        }));
         Ok(host)
     }
 
@@ -169,14 +181,26 @@ impl WebViewHost {
     /// Navigate to `url`.
     pub fn load_url(&self, url: &str) {
         if let Err(err) = self.webview.load_url(url) {
-            tracing::warn!(url, error = %err, "failed to navigate WebView");
+            let error = err.to_string();
+            tracing::warn!(url, error = %error, "failed to navigate WebView");
+            let _ = self.engine_tx.send(EngineMsg::WebViewEvent(
+                WebViewLifecycleEvent::NavigationFailed {
+                    url: url.to_string(),
+                    error,
+                },
+            ));
         }
     }
 
     /// Reload the current page.
     pub fn reload(&self) {
         if let Err(err) = self.webview.reload() {
-            tracing::warn!(error = %err, "failed to reload WebView");
+            let error = err.to_string();
+            tracing::warn!(error = %error, "failed to reload WebView");
+            let url = self.webview.url().unwrap_or_else(|_| self.home_url.clone());
+            let _ = self.engine_tx.send(EngineMsg::WebViewEvent(
+                WebViewLifecycleEvent::NavigationFailed { url, error },
+            ));
         }
     }
 

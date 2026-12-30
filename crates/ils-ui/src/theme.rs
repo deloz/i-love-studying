@@ -106,22 +106,7 @@ pub fn format_hm_of_day(ms: i64) -> String {
     )
 }
 
-#[must_use]
-pub fn mask_secret(value: &str) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= 10 {
-        return "••••••".to_string();
-    }
-    let head: String = chars.get(..4).into_iter().flatten().copied().collect();
-    let tail_start = chars.len().saturating_sub(4);
-    let tail: String = chars
-        .get(tail_start..)
-        .into_iter()
-        .flatten()
-        .copied()
-        .collect();
-    format!("{head}••••••{tail}")
-}
+pub use ils_domain::urls::mask_secret;
 
 #[cfg(test)]
 fn linearize_channel(byte: u32) -> f64 {

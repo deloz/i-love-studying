@@ -121,3 +121,98 @@ fn parses_school_ids_from_home_and_course_urls() {
     assert!(parse_school_url_ids("corp-demo").is_none());
     assert!(parse_school_url_ids("1001").is_none());
 }
+
+#[test]
+fn masks_secrets_and_non_numeric_appids() {
+    assert_eq!(mask_secret(""), "••••••");
+    assert_eq!(mask_secret("short12345"), "••••••");
+    assert_eq!(
+        mask_secret("wpDemoCorpId00000000000000000001"),
+        "wpDe••••••0001"
+    );
+    assert_eq!(format_appid_for_log(""), "");
+    assert_eq!(format_appid_for_log(" 1003 "), "1003");
+    assert_eq!(
+        format_appid_for_log("wpDemoCorpId00000000000000000001"),
+        "wpDe••••••0001"
+    );
+}
+
+#[test]
+fn redacts_school_and_oauth_urls_with_allowlist() {
+    let secret_corp = "wpSecretCorpId000000000000009999";
+    let secret_provider = "wxd1165b872e863a03";
+
+    let home =
+        format!("https://qy.51vj.cn/app/home/school?appid=1003&corpid={secret_corp}#section-top");
+    let home_redacted = redact_url_for_log(&home);
+    assert_eq!(
+        home_redacted,
+        "https://qy.51vj.cn/app/home/school?appid=1003&corpid=wpSe••••••9999"
+    );
+    assert!(!home_redacted.contains(secret_corp));
+    assert!(!home_redacted.contains("section-top"));
+
+    let login_entry = format!(
+        "https://qy.51vj.cn/error/pcBrowserWechatLogin.html?providercorpid={secret_provider}&corpid={secret_corp}&appid=1003&goto=https%3A%2F%2Fqy.51vj.cn%2Fapp%2Fhome%2Fschool%3Fappid%3D1003%26corpid%3D{secret_corp}&loginmode=qrcode"
+    );
+    let login_entry_redacted = redact_url_for_log(&login_entry);
+    assert_eq!(
+        login_entry_redacted,
+        "https://qy.51vj.cn/error/pcBrowserWechatLogin.html?providercorpid=wxd1••••••3a03&corpid=wpSe••••••9999&appid=1003&goto=https://qy.51vj.cn/app/home/school&loginmode=qrcode"
+    );
+    assert!(!login_entry_redacted.contains(secret_corp));
+    assert!(!login_entry_redacted.contains(secret_provider));
+
+    let qr = format!(
+        "https://open.work.weixin.qq.com/wwopen/sso/3rd_qrConnect?appid={secret_provider}&redirect_uri=https%3A%2F%2Fqy.51vj.cn%2Fwechat%2Flogin%3Fcorpid%3D{secret_corp}%26appid%3D1003&state=pcBrowserWechatLogin&usertype=member"
+    );
+    let qr_redacted = redact_url_for_log(&qr);
+    assert_eq!(
+        qr_redacted,
+        "https://open.work.weixin.qq.com/wwopen/sso/3rd_qrConnect?appid=wxd1••••••3a03&redirect_uri=https://qy.51vj.cn/wechat/login&state=pcBrowserWechatLogin&usertype=member"
+    );
+    assert!(!qr_redacted.contains(secret_provider));
+    assert!(!qr_redacted.contains(secret_corp));
+
+    let callback = format!(
+        "https://qy.51vj.cn/wechat/login?goto=https%3A%2F%2Fqy.51vj.cn%2Fapp%2Fhome%2Fschool%3Fcorpid%3D{secret_corp}&corpid={secret_corp}&memberid=mem-123&appid=1003&auth_code=SUPER_SECRET_AUTH&state=pcBrowserWechatLogin#frag"
+    );
+    let callback_redacted = redact_url_for_log(&callback);
+    assert_eq!(
+        callback_redacted,
+        "https://qy.51vj.cn/wechat/login?goto=https://qy.51vj.cn/app/home/school&corpid=wpSe••••••9999&memberid=[redacted]&appid=1003&auth_code=[redacted]&state=pcBrowserWechatLogin"
+    );
+    assert!(!callback_redacted.contains("SUPER_SECRET_AUTH"));
+    assert!(!callback_redacted.contains("mem-123"));
+    assert!(!callback_redacted.contains("frag"));
+
+    let swapped = format!("https://qy.51vj.cn/app/home/school?appid={secret_corp}&corpid=1003");
+    let swapped_redacted = redact_url_for_log(&swapped);
+    assert_eq!(
+        swapped_redacted,
+        "https://qy.51vj.cn/app/home/school?appid=wpSe••••••9999&corpid=••••••"
+    );
+    assert!(!swapped_redacted.contains(secret_corp));
+}
+
+#[test]
+fn redacts_special_schemes_invalid_urls_and_truncates_long_urls() {
+    assert_eq!(redact_url_for_log(""), "");
+    assert_eq!(redact_url_for_log("about:blank"), "about:blank");
+    assert_eq!(redact_url_for_log("ABOUT:BLANK"), "about:blank");
+    assert_eq!(
+        redact_url_for_log("data:text/html;base64,SGVsbG8="),
+        "data:[redacted]"
+    );
+    assert_eq!(
+        redact_url_for_log("javascript:alert(1)"),
+        "javascript:[redacted]"
+    );
+    assert_eq!(redact_url_for_log("not a url"), "[invalid-url]");
+
+    let long_path = "a".repeat(300);
+    let truncated = redact_url_for_log(&format!("https://qy.51vj.cn/{long_path}"));
+    assert!(truncated.ends_with('…'));
+    assert_eq!(truncated.chars().count(), LOG_URL_MAX_CHARS + 1);
+}

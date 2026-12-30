@@ -13,7 +13,9 @@ use ils_domain::model::{
     RunView, UiSnapshot,
 };
 use ils_domain::scheduler_policy::LearningRunTarget;
-use ils_domain::urls::build_school_home_url;
+use ils_domain::urls::{
+    build_school_home_url, format_appid_for_log, mask_secret, redact_url_for_log,
+};
 use ils_storage::{AppPaths, LogStore, save_config_atomic};
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -184,6 +186,9 @@ pub struct StudyEngine {
     pub(crate) last_login_probe_at: Option<Instant>,
     pub(crate) last_forced_nav_at: Option<Instant>,
     pub(crate) last_cookie_snapshot_at: Option<Instant>,
+    pub(crate) last_logged_nav_url: Option<String>,
+    pub(crate) last_probe_auth_log: Option<String>,
+    pub(crate) last_login_error_log_key: Option<String>,
     pub(crate) pending_auth_verify_at: Option<Instant>,
     pub(crate) pending_auth_reason: Option<String>,
     pub(crate) pending_wake_probe_at: Option<Instant>,
@@ -259,6 +264,9 @@ impl StudyEngine {
             last_login_probe_at: None,
             last_forced_nav_at: None,
             last_cookie_snapshot_at: None,
+            last_logged_nav_url: None,
+            last_probe_auth_log: None,
+            last_login_error_log_key: None,
             pending_auth_verify_at: None,
             pending_auth_reason: None,
             pending_wake_probe_at: None,
@@ -364,12 +372,37 @@ impl StudyEngine {
         }
     }
 
+    pub(crate) fn config_log_summary(&self) -> String {
+        format!(
+            "corpid={}，appid={}，courseAppid={}",
+            mask_secret(&self.config.corpid),
+            format_appid_for_log(&self.config.appid),
+            format_appid_for_log(&self.config.course_appid)
+        )
+    }
+
+    pub(crate) fn clear_login_log_dedup(&mut self) {
+        self.last_logged_nav_url = None;
+        self.last_probe_auth_log = None;
+        self.last_login_error_log_key = None;
+    }
+
     /// Run the engine loop until `EngineMsg::Shutdown` or channel disconnection.
     pub fn run(mut self) {
+        let version = env!("CARGO_PKG_VERSION");
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
         if self.login == LoginState::NeedConfig {
-            self.log_info("desktop", "桌面版已启动，等待配置企业参数");
+            self.log_info(
+                "desktop",
+                &format!("桌面版 v{version} 已启动（{os}/{arch}），等待配置企业参数"),
+            );
         } else {
-            self.log_info("desktop", "桌面版已启动，等待登录");
+            let summary = self.config_log_summary();
+            self.log_info(
+                "desktop",
+                &format!("桌面版 v{version} 已启动（{os}/{arch}，{summary}），等待登录"),
+            );
         }
         self.publish();
         while !self.shutting_down {
@@ -514,8 +547,45 @@ impl StudyEngine {
                 self.log(LogLevel::from_str_lossy(&level), &source, &message);
             }
             EngineMsg::WebViewEvent(ev) => match ev {
-                WebViewLifecycleEvent::Ready => {
-                    self.log_info("webview", "WebView 已就绪");
+                WebViewLifecycleEvent::Ready {
+                    restored_cookies,
+                    restore_error,
+                } => {
+                    if let Some(error) = restore_error {
+                        self.log_warn(
+                            "webview",
+                            &format!("WebView 已就绪，但恢复登录 Cookie 失败：{error}"),
+                        );
+                    } else {
+                        self.log_info(
+                            "webview",
+                            &format!("WebView 已就绪（已恢复 {restored_cookies} 条登录 Cookie）"),
+                        );
+                    }
+                }
+                WebViewLifecycleEvent::NavigationStarting { url } => {
+                    self.log_webview_navigation("页面跳转", &url);
+                }
+                WebViewLifecycleEvent::PageLoadFinished { url } => {
+                    self.log_webview_navigation("页面加载完成", &url);
+                }
+                WebViewLifecycleEvent::PopupRedirected { url } => {
+                    self.log_info(
+                        "webview",
+                        &format!("拦截弹窗并转为页内跳转：{}", redact_url_for_log(&url)),
+                    );
+                }
+                WebViewLifecycleEvent::PopupBlocked { url } => {
+                    self.log_warn(
+                        "webview",
+                        &format!("已拦截非允许域名弹窗：{}", redact_url_for_log(&url)),
+                    );
+                }
+                WebViewLifecycleEvent::NavigationFailed { url, error } => {
+                    self.log_warn(
+                        "webview",
+                        &format!("页面导航失败（{}）：{error}", redact_url_for_log(&url)),
+                    );
                 }
                 WebViewLifecycleEvent::ProcessTerminated => {
                     self.log_warn("webview", "渲染进程异常退出，正在自动重载");
@@ -869,7 +939,12 @@ impl StudyEngine {
             self.login = LoginState::Booting;
             self.notice = None;
             self.last_login_probe_at = None;
-            self.log_info("desktop", "企业参数已配置，正在打开学院登录页");
+            self.clear_login_log_dedup();
+            let summary = self.config_log_summary();
+            self.log_info(
+                "desktop",
+                &format!("企业参数已配置（{summary}），正在打开学院登录页"),
+            );
             self.send_webview(WebViewCmd::Navigate(build_school_home_url(&next)));
             self.dirty = true;
             return;
@@ -894,6 +969,7 @@ impl StudyEngine {
             self.unplayable_plans.clear();
             self.last_login_probe_at = None;
             self.last_cookie_snapshot_at = None;
+            self.clear_login_log_dedup();
             self.pending_auth_verify_at = None;
             self.pending_auth_reason = None;
             self.login = LoginState::Booting;
@@ -901,7 +977,11 @@ impl StudyEngine {
             if corp_changed {
                 self.send_webview(WebViewCmd::ClearCookiesVault);
             }
-            self.log_info("desktop", "企业参数已更新，正在重新进入学院登录页");
+            let summary = self.config_log_summary();
+            self.log_info(
+                "desktop",
+                &format!("企业参数已更新（{summary}），正在重新进入学院登录页"),
+            );
             self.send_webview(WebViewCmd::Navigate(build_school_home_url(&next)));
             self.dirty = true;
             return;
@@ -1002,6 +1082,7 @@ impl StudyEngine {
                 self.one_shot_play = false;
                 self.current_target = None;
                 self.reset_route_tracking();
+                self.clear_login_log_dedup();
                 self.notice = None;
                 self.log_info("desktop", "重新打开学院首页");
                 self.send_webview(WebViewCmd::Navigate(build_school_home_url(&self.config)));

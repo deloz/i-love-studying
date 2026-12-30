@@ -168,9 +168,8 @@ impl LogStore {
             && writer.write_all(&line).is_ok()
         {
             self.file_len = self.file_len.saturating_add(line_len);
-            if matches!(entry.level, LogLevel::Warn | LogLevel::Error) {
-                let _ = writer.flush();
-            }
+            // Flush every entry so live diagnostics never lose recent info logs.
+            let _ = writer.flush();
         }
     }
 

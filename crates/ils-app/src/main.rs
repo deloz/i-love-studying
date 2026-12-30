@@ -195,6 +195,7 @@ fn main() {
     };
     let webview_data = paths.webview_data.clone();
     let config_path_hint = paths.config_file.display().to_string();
+    let log_dir_hint = paths.log_dir.display().to_string();
 
     let reopen_ui_tx = ui_tx.clone();
     app.on_reopen(move |_cx| {
@@ -260,6 +261,7 @@ fn main() {
         let webview_data = webview_data.clone();
         let initial_home_url = initial_home_url.clone();
         let config_path_hint = config_path_hint.clone();
+        let log_dir_hint = log_dir_hint.clone();
 
         #[cfg(target_os = "linux")]
         let window_icon = load_window_icon();
@@ -330,6 +332,7 @@ fn main() {
                             window_handle,
                             quitting,
                             config_path_hint,
+                            log_dir_hint,
                         },
                         window,
                         cx,
