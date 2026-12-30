@@ -1189,10 +1189,11 @@
       notifyRouteChange();
       var route = parseRoute(location.href);
       var alert = detectAlert();
+      var idleManaged = Boolean(cfg.autoPlay || cfg.oneShotPlay);
 
       if (
         alert.idle &&
-        cfg.autoPlay &&
+        idleManaged &&
         now - lastIdleClickAt >= IDLE_CLICK_COOLDOWN_MS
       ) {
         var confirm = findConfirmButton();
@@ -1232,12 +1233,20 @@
       var video = document.querySelector('video');
       if (route && cfg.autoPlay) {
         ensurePlayback(now, route, alert);
-        if (!alert.idle && !alert.conflict && video && !video.paused && !video.ended) {
-          sendActivityKeepAlive(now);
-        }
         maybeReportEnded(route, video, now);
       } else if (route && cfg.oneShotPlay) {
         ensureOneShotPlayback(now, route, alert);
+      }
+      if (
+        route &&
+        idleManaged &&
+        !alert.idle &&
+        !alert.conflict &&
+        video &&
+        !video.paused &&
+        !video.ended
+      ) {
+        sendActivityKeepAlive(now);
       }
       detectAccessDenied();
       detectLoginError();
@@ -1293,6 +1302,7 @@
       ) {
         oneShotPlayedKey = '';
         lastPlayAttemptAt = 0;
+        lastKeepAliveAt = 0;
       }
       if (prevAuto && !cfg.autoPlay && (!next || next.pauseVideo !== false)) {
         var video = document.querySelector('video');

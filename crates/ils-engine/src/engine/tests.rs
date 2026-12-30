@@ -1450,3 +1450,85 @@ fn dom_login_error_and_qr_click_and_unexpected_host_log_diagnostics() {
     drop(engine);
     let _ = responder.join();
 }
+
+#[test]
+fn enter_completed_state_navigates_to_school_home_when_on_courseware_page() {
+    let (mut engine, _tx, responder) = build_test_engine("completed-return-home", None);
+    engine.login = LoginState::LoggedIn;
+    engine.run_status = RunStatus::Running;
+    let url = build_courseware_play_url(&engine.config, 2001, 1001, 3001, 4001);
+    let Some(route) = parse_courseware_route(&url) else {
+        panic!("expected valid courseware route");
+    };
+    engine.page_url = Arc::from(url.as_str());
+    engine.track.active_route = Some(route);
+
+    engine.enter_completed_state(
+        Arc::from("所有可自动播放课件已完成"),
+        Some("自动轮换完成：所有可自动播放课件已完成"),
+    );
+
+    assert_eq!(engine.run_status, RunStatus::Completed);
+    assert!(engine.current_target.is_none());
+    assert!(engine.track.active_route.is_none());
+    assert!(!engine.one_shot_play);
+
+    drop(engine);
+    let Ok(sent) = responder.join() else {
+        panic!("responder panicked");
+    };
+    let expected_home = build_school_home_url(&demo_config());
+    assert!(
+        sent.iter()
+            .any(|cmd| matches!(cmd, WebViewCmd::Navigate(u) if u == &expected_home))
+    );
+    assert!(sent.iter().any(
+        |cmd| matches!(cmd, WebViewCmd::Eval(script) if script.contains("\"autoPlay\":false"))
+    ));
+}
+
+#[test]
+fn enter_completed_state_navigates_to_school_home_when_page_url_is_courseware_after_route_reset() {
+    let (mut engine, _tx, responder) = build_test_engine("completed-return-home-url", None);
+    engine.login = LoginState::LoggedIn;
+    engine.track.active_route = None;
+    engine.page_url = Arc::from(build_courseware_play_url(
+        &engine.config,
+        2001,
+        1001,
+        3001,
+        4001,
+    ));
+
+    engine.enter_completed_state(Arc::from("没有可自动播放的未完成课件"), None);
+
+    drop(engine);
+    let Ok(sent) = responder.join() else {
+        panic!("responder panicked");
+    };
+    let expected_home = build_school_home_url(&demo_config());
+    assert!(
+        sent.iter()
+            .any(|cmd| matches!(cmd, WebViewCmd::Navigate(u) if u == &expected_home))
+    );
+}
+
+#[test]
+fn enter_completed_state_skips_navigation_when_already_on_school_home() {
+    let (mut engine, _tx, responder) = build_test_engine("completed-already-home", None);
+    engine.login = LoginState::LoggedIn;
+    engine.track.active_route = None;
+    engine.page_url = Arc::from(build_school_home_url(&engine.config));
+
+    engine.enter_completed_state(Arc::from("所有可自动播放课件已完成"), None);
+
+    drop(engine);
+    let Ok(sent) = responder.join() else {
+        panic!("responder panicked");
+    };
+    assert!(
+        !sent
+            .iter()
+            .any(|cmd| matches!(cmd, WebViewCmd::Navigate(_)))
+    );
+}

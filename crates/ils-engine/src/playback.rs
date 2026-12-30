@@ -12,7 +12,8 @@ use ils_domain::progress::{
 };
 use ils_domain::scheduler_policy::{LearningRunTarget, resolve_learning_run_target_excluding};
 use ils_domain::urls::{
-    build_course_detail_api_url, build_courseware_play_url, parse_courseware_route,
+    build_course_detail_api_url, build_courseware_play_url, build_school_home_url,
+    parse_courseware_route,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -805,6 +806,9 @@ impl StudyEngine {
     }
 
     pub(crate) fn enter_completed_state(&mut self, message: Arc<str>, log_line: Option<&str>) {
+        let return_to_home = self.config.is_configured()
+            && (self.track.active_route.is_some()
+                || parse_courseware_route(&self.page_url).is_some());
         self.run_status = RunStatus::Completed;
         self.pause_reason = None;
         self.one_shot_play = false;
@@ -813,6 +817,9 @@ impl StudyEngine {
         self.last_course_check_at = Some(Instant::now());
         self.reset_route_tracking();
         self.send_set_config();
+        if return_to_home {
+            self.send_webview(WebViewCmd::Navigate(build_school_home_url(&self.config)));
+        }
         self.touch_run_updated();
         if let Some(line) = log_line {
             self.log_info("background", line);
